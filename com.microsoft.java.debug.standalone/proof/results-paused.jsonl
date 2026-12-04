@@ -1,0 +1,6 @@
+{"base": "18.4 18.4 40", "r": {"option": "b", "first_pause_s": 0.323, "first_line": 13, "function": "Main.main(String[])", "median_mib": 56.5, "peak_mib": 56.5, "samples": 40}}
+{"base": "19.9 19.9 40", "r": {"option": "a-tuned", "first_pause_s": 2.305, "first_line": 13, "function": "Main.main(String[])", "median_mib": 166.0, "peak_mib": 167.0, "samples": 40}}
+{"base": "18.4 18.4 40", "r": {"option": "a", "first_pause_s": 2.651, "first_line": 13, "function": "Main.main(String[])", "median_mib": 257.7, "peak_mib": 258.6, "samples": 40}}
+{"base": "18.4 18.4 40", "r": {"option": "b", "first_pause_s": 0.334, "first_line": 13, "function": "Main.main(String[])", "median_mib": 55.3, "peak_mib": 55.5, "samples": 40}}
+{"base": "18.4 18.4 40", "r": {"option": "a-tuned", "first_pause_s": 2.265, "first_line": 13, "function": "Main.main(String[])", "median_mib": 167.5, "peak_mib": 168.3, "samples": 40}}
+{"base": "18.4 18.4 40", "r": {"option": "a", "first_pause_s": 2.504, "first_line": 13, "function": "Main.main(String[])", "median_mib": 258.9, "peak_mib": 259.6, "samples": 40}}
