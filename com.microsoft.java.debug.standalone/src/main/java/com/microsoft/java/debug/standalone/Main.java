@@ -12,6 +12,10 @@
 package com.microsoft.java.debug.standalone;
 
 import java.io.File;
+import java.net.URI;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -47,8 +51,8 @@ import io.reactivex.Observable;
 /**
  * The debugger core over stdio, with no language server. It serves a client
  * that attaches to a JVM started with a JDWP agent, sets breakpoints by
- * method (Class#method), steps, and reads stacks and variables. Breakpoints by
- * source line, expression evaluation, completions and hot code replace need a
+ * method (Class#method) or by source line, steps, and reads stacks and
+ * variables. Expression evaluation, completions and hot code replace need a
  * Java compiler and are not offered.
  */
 public final class Main {
@@ -105,12 +109,45 @@ public final class Main {
 
         @Override
         public String[] getFullyQualifiedName(String uri, int[] lines, int[] columns) {
-            return new String[lines.length];
+            String[] names = new String[lines.length];
+            Arrays.fill(names, classOf(uri));
+            return names;
         }
 
+        /**
+         * A line's class is the one its file is named for, under the source path
+         * it lies in. The core also watches that class's nested, local and
+         * anonymous classes (Class$*), so a line inside one of them still
+         * stops. A second top-level class in the same file is not found.
+         */
         @Override
         public JavaBreakpointLocation[] getBreakpointLocations(String uri, SourceBreakpoint[] breakpoints) {
-            return new JavaBreakpointLocation[0];
+            String className = classOf(uri);
+            JavaBreakpointLocation[] locations = new JavaBreakpointLocation[breakpoints.length];
+            for (int i = 0; i < breakpoints.length; i++) {
+                locations[i] = new JavaBreakpointLocation(breakpoints[i].line, breakpoints[i].column);
+                locations[i].setClassName(className);
+            }
+            return locations;
+        }
+
+        private String classOf(String uri) {
+            if (uri == null || !uri.endsWith(".java")) {
+                return null;
+            }
+            Path file = Paths.get(uri.startsWith("file:") ? URI.create(uri).getPath() : uri).normalize();
+            Path best = null;
+            for (String root : roots) {
+                Path base = Paths.get(root).normalize();
+                if (file.startsWith(base) && (best == null || base.getNameCount() > best.getNameCount())) {
+                    best = base;
+                }
+            }
+            if (best == null) {
+                return null;
+            }
+            String relative = best.relativize(file).toString();
+            return relative.substring(0, relative.length() - ".java".length()).replace(File.separatorChar, '.');
         }
 
         @Override
