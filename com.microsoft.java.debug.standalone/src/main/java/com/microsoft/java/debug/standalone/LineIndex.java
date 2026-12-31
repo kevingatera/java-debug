@@ -19,8 +19,10 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import org.objectweb.asm.ClassReader;
@@ -30,8 +32,8 @@ import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
 /**
- * Which lines of which source files have code, read from the class files in the
- * debuggee's class path folders. A source file is known by its package path and
+ * Which lines of which source files have code, read from the class files the
+ * JVM would load from its class path folders. A source file is known by its package path and
  * name, as in "shapes/Circle.java".
  */
 final class LineIndex {
@@ -39,12 +41,13 @@ final class LineIndex {
     private final Map<String, Map<String, BitSet>> files = new HashMap<>();
 
     LineIndex(List<Path> folders) {
+        Set<String> loaded = new HashSet<>();
         for (Path folder : folders) {
             if (!Files.isDirectory(folder)) {
                 continue;
             }
             try (Stream<Path> paths = Files.walk(folder)) {
-                paths.filter(path -> path.toString().endsWith(".class")).forEach(this::read);
+                paths.filter(path -> path.toString().endsWith(".class")).forEach(path -> read(folder, path, loaded));
             } catch (IOException e) {
                 throw new UncheckedIOException(e);
             }
@@ -73,11 +76,19 @@ final class LineIndex {
                 .orElse(name)).orElse(null);
     }
 
-    private void read(Path classFile) {
+    /**
+     * The JVM looks for a class only at its package path, and takes it from the
+     * first folder that has it. Any other class file in a folder, such as one an
+     * earlier build left elsewhere in the project, is not the program's.
+     */
+    private void read(Path folder, Path classFile, Set<String> loaded) {
         try (InputStream bytes = Files.newInputStream(classFile)) {
             ClassReader reader = new ClassReader(bytes);
             String internalName = reader.getClassName();
-            String folder = internalName.substring(0, internalName.lastIndexOf('/') + 1);
+            if (!classFile.equals(folder.resolve(internalName + ".class")) || !loaded.add(internalName)) {
+                return;
+            }
+            String packagePath = internalName.substring(0, internalName.lastIndexOf('/') + 1);
             BitSet lines = new BitSet();
             String[] source = new String[1];
             reader.accept(new ClassVisitor(Opcodes.ASM9) {
@@ -102,10 +113,11 @@ final class LineIndex {
                 }
             }, ClassReader.SKIP_FRAMES);
             if (source[0] != null) {
-                files.computeIfAbsent(folder + source[0], key -> new HashMap<>())
+                files.computeIfAbsent(packagePath + source[0], key -> new HashMap<>())
                         .put(internalName.replace('/', '.'), lines);
             }
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | RuntimeException e) {
+            // ASM throws various unchecked exceptions for an empty or cut off file.
             // A file that is not a readable class claims no lines.
             Main.LOGGER.warning("Skipped " + classFile + ": " + e);
         }

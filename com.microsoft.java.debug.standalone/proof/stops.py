@@ -4,7 +4,9 @@
   stops.py <container>
 
 The container holds the jar at /lab/java-debug-standalone.jar and this folder's
-stops/ program compiled with `javac -g` into /workspace/.step.
+stops/ program compiled with `javac -g` into /workspace/.step. It plants what
+an earlier run of an edited program leaves behind: older class files of the same
+names in the workspace, on the class path and off it, and an empty one.
 """
 import json
 import queue
@@ -67,7 +69,12 @@ class Dap:
             self.events.append(self.inbox.get(timeout=60))
 
 
-program = subprocess.Popen(exec_argv('java', JDWP, '-cp', '.step', 'Main'), stdout=subprocess.PIPE, text=True)
+# Main.java as it was before lines were added: the same class on other lines.
+STALE = ('mkdir -p old target/classes && printf "%s\n" "public class Main {" '
+         '"  public static void main(String[] a) {}" "}" > old/Main.java && '
+         'for d in . a b c d e f g h target/classes; do mkdir -p $d && javac -g -d $d old/Main.java; done && : > Empty.class')
+subprocess.run(exec_argv('sh', '-c', STALE), check=True)
+program = subprocess.Popen(exec_argv('java', JDWP, '-cp', '.step:.', 'Main'), stdout=subprocess.PIPE, text=True)
 dap = Dap()
 capabilities = dap.request('initialize', {'adapterID': 'java', 'linesStartAt1': True, 'pathFormat': 'path'})
 dap.request('attach', {'hostName': '127.0.0.1', 'port': PORT, 'timeout': 10000, 'sourcePaths': ['/workspace']})
