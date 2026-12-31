@@ -66,5 +66,10 @@
             <artifactId>com.microsoft.java.debug.core</artifactId>
             <version>${project.version}</version>
         </dependency>
+        <dependency>
+            <groupId>org.ow2.asm</groupId>
+            <artifactId>asm</artifactId>
+            <version>9.7.1</version>
+        </dependency>
     </dependencies>
 </project>

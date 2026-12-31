@@ -431,6 +431,8 @@ public class Types {
         // https://microsoft.github.io/debug-adapter-protocol/specification#Requests_BreakpointLocations
         public boolean supportsBreakpointLocationsRequest;
         public boolean supportsStepInTargetsRequest;
+        // Not in the protocol: says source-line breakpoints can be placed.
+        public boolean supportsLineStops;
     }
 
     public static class StepInTarget {

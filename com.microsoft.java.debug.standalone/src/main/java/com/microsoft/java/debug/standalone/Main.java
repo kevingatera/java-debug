@@ -15,7 +15,7 @@ import java.io.File;
 import java.net.URI;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.util.Arrays;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -38,9 +38,11 @@ import com.microsoft.java.debug.core.adapter.ProtocolServer;
 import com.microsoft.java.debug.core.adapter.ProviderContext;
 import com.microsoft.java.debug.core.protocol.Messages;
 import com.microsoft.java.debug.core.protocol.Types.CompletionItem;
+import com.microsoft.java.debug.core.protocol.Types;
 import com.microsoft.java.debug.core.protocol.Types.SourceBreakpoint;
 import com.sun.jdi.Bootstrap;
 import com.sun.jdi.ObjectReference;
+import com.sun.jdi.PathSearchingVirtualMachine;
 import com.sun.jdi.StackFrame;
 import com.sun.jdi.ThreadReference;
 import com.sun.jdi.Value;
@@ -56,6 +58,8 @@ import io.reactivex.Observable;
  * Java compiler and are not offered.
  */
 public final class Main {
+    static final Logger LOGGER = Logger.getLogger(Configuration.LOGGER_NAME);
+
     private Main() {
     }
 
@@ -63,7 +67,7 @@ public final class Main {
      * Serve one debug session on stdin and stdout, then exit.
      */
     public static void main(String[] args) {
-        Logger.getLogger(Configuration.LOGGER_NAME).setLevel(Level.WARNING);
+        LOGGER.setLevel(Level.WARNING);
         ProviderContext providers = new ProviderContext();
         providers.registerProvider(IVirtualMachineManagerProvider.class, new VirtualMachines());
         providers.registerProvider(ISourceLookUpProvider.class, new SourceFiles());
@@ -75,6 +79,9 @@ public final class Main {
             // released or ended when the answer is sent.
             @Override
             public void sendResponse(Messages.Response response) {
+                if (response.body instanceof Types.Capabilities) {
+                    ((Types.Capabilities) response.body).supportsLineStops = true;
+                }
                 super.sendResponse(response);
                 if ("disconnect".equals(response.command)) {
                     System.exit(0);
@@ -94,9 +101,12 @@ public final class Main {
     /** A class's source is its JDWP source path under one of the session's sourcePaths. */
     private static final class SourceFiles implements ISourceLookUpProvider {
         private String[] roots = new String[0];
+        private IDebugAdapterContext context;
+        private LineIndex index;
 
         @Override
         public void initialize(IDebugAdapterContext context, Map<String, Object> options) {
+            this.context = context;
             if (context.getSourcePaths() != null) {
                 roots = context.getSourcePaths();
             }
@@ -109,29 +119,33 @@ public final class Main {
 
         @Override
         public String[] getFullyQualifiedName(String uri, int[] lines, int[] columns) {
-            String[] names = new String[lines.length];
-            Arrays.fill(names, classOf(uri));
-            return names;
+            return new String[lines.length];
         }
 
         /**
-         * A line's class is the one its file is named for, under the source path
-         * it lies in. The core also watches that class's nested, local and
-         * anonymous classes (Class$*), so a line inside one of them still
-         * stops. A second top-level class in the same file is not found.
+         * A line's class is one compiled from its file with code on that line.
+         * The core also watches that class's nested, local and anonymous
+         * classes (Class$*), so a line inside one of them still stops.
          */
         @Override
         public JavaBreakpointLocation[] getBreakpointLocations(String uri, SourceBreakpoint[] breakpoints) {
-            String className = classOf(uri);
+            String sourcePath = sourcePathOf(uri);
             JavaBreakpointLocation[] locations = new JavaBreakpointLocation[breakpoints.length];
             for (int i = 0; i < breakpoints.length; i++) {
                 locations[i] = new JavaBreakpointLocation(breakpoints[i].line, breakpoints[i].column);
-                locations[i].setClassName(className);
+                locations[i].setClassName(sourcePath == null ? null : index().classAt(sourcePath, breakpoints[i].line));
             }
             return locations;
         }
 
-        private String classOf(String uri) {
+        @Override
+        public String getBreakpointRefusal(String uri, int line) {
+            String sourcePath = sourcePathOf(uri);
+            return sourcePath != null && index().hasFile(sourcePath) ? "no-code" : "not-in-program";
+        }
+
+        /** The file's path under the source path it lies in, or null. */
+        private String sourcePathOf(String uri) {
             if (uri == null || !uri.endsWith(".java")) {
                 return null;
             }
@@ -143,11 +157,23 @@ public final class Main {
                     best = base;
                 }
             }
-            if (best == null) {
-                return null;
+            return best == null ? null : best.relativize(file).toString().replace(File.separatorChar, '/');
+        }
+
+        /** Read once: the classes are compiled before the program starts. */
+        private synchronized LineIndex index() {
+            if (index == null) {
+                List<Path> folders = new ArrayList<>();
+                if (context.getDebugSession() != null
+                        && context.getDebugSession().getVM() instanceof PathSearchingVirtualMachine) {
+                    PathSearchingVirtualMachine vm = (PathSearchingVirtualMachine) context.getDebugSession().getVM();
+                    for (String entry : vm.classPath()) {
+                        folders.add(Paths.get(vm.baseDirectory()).resolve(entry).normalize());
+                    }
+                }
+                index = new LineIndex(folders);
             }
-            String relative = best.relativize(file).toString();
-            return relative.substring(0, relative.length() - ".java".length()).replace(File.separatorChar, '.');
+            return index;
         }
 
         @Override

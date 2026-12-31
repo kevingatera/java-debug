@@ -304,7 +304,8 @@ public class SetBreakpointsRequestHandler implements IDebugRequestHandler {
         boolean verified = breakpoint.getProperty("verified") != null && (boolean) breakpoint.getProperty("verified");
         int lineNumber = AdapterUtils.convertLineNumber(breakpoint.sourceLocation().lineNumberInSourceFile(),
                                             context.isDebuggerLinesStartAt1(), context.isClientLinesStartAt1());
-        return new Types.Breakpoint(id, verified, lineNumber, "");
+        Object message = breakpoint.getProperty("message");
+        return new Types.Breakpoint(id, verified, lineNumber, message == null ? "" : (String) message);
     }
 
     private IBreakpoint[] convertClientBreakpointsToDebugger(String sourceFile, Types.SourceBreakpoint[] sourceBreakpoints, IDebugAdapterContext context)
@@ -342,6 +343,9 @@ public class SetBreakpointsRequestHandler implements IDebugRequestHandler {
                 sourceBreakpoints[i].logMessage);
             if (sourceProvider.supportsRealtimeBreakpointVerification() && StringUtils.isNotBlank(locations[i].className())) {
                 breakpoints[i].putProperty("verified", true);
+            }
+            if (locations[i].className() == null) {
+                breakpoints[i].putProperty("message", sourceProvider.getBreakpointRefusal(sourceFile, debugSourceBreakpoints[i].line));
             }
         }
         return breakpoints;

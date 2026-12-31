@@ -41,6 +41,13 @@ public interface ISourceLookUpProvider extends IProvider {
     JavaBreakpointLocation[] getBreakpointLocations(String sourceUri, SourceBreakpoint[] sourceBreakpoints) throws DebugException;
 
     /**
+     * Why a line that has no location was refused, for the client, or "".
+     */
+    default String getBreakpointRefusal(String sourceUri, int line) {
+        return "";
+    }
+
+    /**
      * Deprecated, please use {@link #getSource(String, String)} instead.
      */
     @Deprecated
