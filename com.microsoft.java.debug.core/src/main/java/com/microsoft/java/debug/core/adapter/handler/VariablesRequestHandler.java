@@ -35,6 +35,7 @@ import com.microsoft.java.debug.core.adapter.ErrorCode;
 import com.microsoft.java.debug.core.adapter.IDebugAdapterContext;
 import com.microsoft.java.debug.core.adapter.IDebugRequestHandler;
 import com.microsoft.java.debug.core.adapter.IEvaluationProvider;
+import com.microsoft.java.debug.core.adapter.ISourceLookUpProvider;
 import com.microsoft.java.debug.core.adapter.IStackFrameManager;
 import com.microsoft.java.debug.core.adapter.variables.IVariableFormatter;
 import com.microsoft.java.debug.core.adapter.variables.JavaLogicalStructure;
@@ -56,6 +57,7 @@ import com.microsoft.java.debug.core.protocol.Responses;
 import com.microsoft.java.debug.core.protocol.Types;
 import com.sun.jdi.AbsentInformationException;
 import com.sun.jdi.ArrayReference;
+import com.sun.jdi.ClassType;
 import com.sun.jdi.IntegerValue;
 import com.sun.jdi.InternalException;
 import com.sun.jdi.InvalidStackFrameException;
@@ -281,12 +283,14 @@ public class VariablesRequestHandler implements IDebugRequestHandler {
             }
             int indexedVariables = -1;
             Value sizeValue = null;
+            boolean isMap = false;
             if (value instanceof ArrayReference) {
                 indexedVariables = ((ArrayReference) value).length();
             } else if (supportsLogicStructureView(context) && value instanceof ObjectReference && evaluationEngine != null) {
                 try {
                     JavaLogicalStructure structure = JavaLogicalStructureManager.getLogicalStructure((ObjectReference) value);
                     if (structure != null && structure.getSizeExpression() != null) {
+                        isMap = "java.util.Map".equals(structure.getFullyQualifiedName());
                         sizeValue = structure.getSize((ObjectReference) value, containerNode.getThread(), evaluationEngine);
                         if (sizeValue != null && sizeValue instanceof IntegerValue) {
                             indexedVariables = ((IntegerValue) sizeValue).value();
@@ -327,7 +331,8 @@ public class VariablesRequestHandler implements IDebugRequestHandler {
             boolean hasErrors = false;
             String valueString = null;
             try {
-                valueString = variableFormatter.valueToString(value, options);
+                String constant = enumConstant(value);
+                valueString = constant != null ? constant : variableFormatter.valueToString(shownValue(value), options);
             } catch (OutOfMemoryError e) {
                 hasErrors = true;
                 logger.log(Level.SEVERE, "Failed to convert the value of a large object to a string", e);
@@ -350,7 +355,9 @@ public class VariablesRequestHandler implements IDebugRequestHandler {
             if (hasErrors) {
                 // If failed to resolve the variable value, skip the details info as well.
             } else if (sizeValue != null) {
-                detailsValue = "size=" + variableFormatter.valueToString(sizeValue, options);
+                detailsValue = (isMap ? "entries=" : "size=") + variableFormatter.valueToString(sizeValue, options);
+            } else if (!DebugSettings.getCurrent().showToString && value instanceof ObjectReference) {
+                detailsValue = shapeOf((ObjectReference) value, context);
             } else if (supportsToStringView(context)) {
                 if (VariableDetailUtils.isLazyLoadingSupported(value) && varProxy != null) {
                     varProxy.setLazyVariable(true);
@@ -393,6 +400,53 @@ public class VariablesRequestHandler implements IDebugRequestHandler {
         response.body = new Responses.VariablesResponseBody(list);
 
         return CompletableFuture.completedFuture(response);
+    }
+
+    private static final Set<String> BOXES = Set.of("java.lang.Boolean", "java.lang.Byte", "java.lang.Character",
+            "java.lang.Short", "java.lang.Integer", "java.lang.Long", "java.lang.Float", "java.lang.Double");
+
+    // An enum constant shows as its name, read from its field.
+    private static String enumConstant(Value value) {
+        if (DebugSettings.getCurrent().showToString || !(value instanceof ObjectReference)) {
+            return null;
+        }
+        ReferenceType type = ((ObjectReference) value).referenceType();
+        if (!(type instanceof ClassType) || !((ClassType) type).isEnum()) {
+            return null;
+        }
+        Value name = ((ObjectReference) value).getValue(type.fieldByName("name"));
+        return name instanceof StringReference ? ((StringReference) name).value() : null;
+    }
+
+    // With toString() off, a boxed primitive shows the value in its field.
+    private static Value shownValue(Value value) {
+        if (DebugSettings.getCurrent().showToString || !(value instanceof ObjectReference)) {
+            return value;
+        }
+        ObjectReference object = (ObjectReference) value;
+        ReferenceType type = object.referenceType();
+        return BOXES.contains(type.name()) ? object.getValue(type.fieldByName("value")) : value;
+    }
+
+    /**
+     * "entry" for a map entry, "fields" for an object of a class the session
+     * has the source of, so a client knows which objects are worth opening.
+     */
+    private static String shapeOf(ObjectReference object, IDebugAdapterContext context) {
+        ReferenceType type = object.referenceType();
+        if (!(type instanceof ClassType) || ((ClassType) type).isEnum()) {
+            return null;
+        }
+        if (((ClassType) type).allInterfaces().stream().anyMatch(it -> "java.util.Map$Entry".equals(it.name()))) {
+            return "entry";
+        }
+        try {
+            String path = type.sourcePaths(null).get(0);
+            ISourceLookUpProvider sources = context.getProvider(ISourceLookUpProvider.class);
+            return sources.getSourceFileURI(type.name(), path) == null ? null : "fields";
+        } catch (AbsentInformationException e) {
+            return null;
+        }
     }
 
     private String[] extractAttributes(Variable variable) {

@@ -15,8 +15,10 @@ import java.io.File;
 import java.net.URI;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -25,6 +27,7 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 import com.microsoft.java.debug.core.Configuration;
+import com.microsoft.java.debug.core.DebugSettings;
 import com.microsoft.java.debug.core.IEvaluatableBreakpoint;
 import com.microsoft.java.debug.core.JavaBreakpointLocation;
 import com.microsoft.java.debug.core.adapter.HotCodeReplaceEvent;
@@ -41,6 +44,9 @@ import com.microsoft.java.debug.core.protocol.Types.CompletionItem;
 import com.microsoft.java.debug.core.protocol.Types;
 import com.microsoft.java.debug.core.protocol.Types.SourceBreakpoint;
 import com.sun.jdi.Bootstrap;
+import com.sun.jdi.ClassType;
+import com.sun.jdi.Method;
+import com.sun.jdi.ReferenceType;
 import com.sun.jdi.ObjectReference;
 import com.sun.jdi.PathSearchingVirtualMachine;
 import com.sun.jdi.StackFrame;
@@ -54,8 +60,9 @@ import io.reactivex.Observable;
  * The debugger core over stdio, with no language server. It serves a client
  * that attaches to a JVM started with a JDWP agent, sets breakpoints by
  * method (Class#method) or by source line, steps, and reads stacks and
- * variables. Expression evaluation, completions and hot code replace need a
- * Java compiler and are not offered.
+ * variables, with what collections, maps and objects hold. Expression
+ * evaluation, completions and hot code replace need a Java compiler and are
+ * not offered.
  */
 public final class Main {
     static final Logger LOGGER = Logger.getLogger(Configuration.LOGGER_NAME);
@@ -68,10 +75,12 @@ public final class Main {
      */
     public static void main(String[] args) {
         LOGGER.setLevel(Level.WARNING);
+        // toString() is the program's own code: looking at a value must not run it.
+        DebugSettings.getCurrent().showToString = false;
         ProviderContext providers = new ProviderContext();
         providers.registerProvider(IVirtualMachineManagerProvider.class, new VirtualMachines());
         providers.registerProvider(ISourceLookUpProvider.class, new SourceFiles());
-        providers.registerProvider(IEvaluationProvider.class, new NoEvaluation());
+        providers.registerProvider(IEvaluationProvider.class, new JdkCalls());
         providers.registerProvider(IHotCodeReplaceProvider.class, new NoHotCodeReplace());
         providers.registerProvider(ICompletionsProvider.class, new NoCompletions());
         new ProtocolServer(System.in, System.out, providers) {
@@ -198,7 +207,15 @@ public final class Main {
         }
     }
 
-    private static final class NoEvaluation implements IEvaluationProvider {
+    /**
+     * No expressions, only the calls that read a JDK collection or map (size,
+     * toArray, entrySet, getKey, getValue). The program's methods are not run.
+     */
+    private static final class JdkCalls implements IEvaluationProvider {
+        // The latest results, kept from the collector: toArray of Map.of makes
+        // entries that only the array holds. A pause reads far fewer than this.
+        private final Deque<ObjectReference> held = new ArrayDeque<>();
+
         private static CompletableFuture<Value> unsupported() {
             return CompletableFuture.failedFuture(new UnsupportedOperationException("Evaluation is not offered."));
         }
@@ -226,7 +243,37 @@ public final class Main {
         @Override
         public CompletableFuture<Value> invokeMethod(ObjectReference thisContext, String methodName, String methodSignature,
                 Value[] args, ThreadReference thread, boolean invokeSuper) {
-            return unsupported();
+            ReferenceType type = thisContext.referenceType();
+            Method method = type instanceof ClassType
+                    ? ((ClassType) type).concreteMethodByName(methodName, methodSignature) : null;
+            if (method == null || !readsOnlyTheJdk(type, (ClassType) method.declaringType())) {
+                return unsupported();
+            }
+            try {
+                Value result = thisContext.invokeMethod(thread, method, Collections.emptyList(),
+                        ObjectReference.INVOKE_SINGLE_THREADED);
+                if (result instanceof ObjectReference) {
+                    ((ObjectReference) result).disableCollection();
+                    held.add((ObjectReference) result);
+                    if (held.size() > 64) {
+                        held.remove().enableCollection();
+                    }
+                }
+                return CompletableFuture.completedFuture(result);
+            } catch (Exception e) {
+                return CompletableFuture.failedFuture(e);
+            }
+        }
+
+        /**
+         * A JDK object's methods stay in the JDK. On the program's own subclass
+         * only a concrete JDK class's method does (ArrayList.toArray reads its
+         * array): an abstract one (AbstractCollection.toArray) calls back into
+         * the program's size() and get().
+         */
+        private static boolean readsOnlyTheJdk(ReferenceType type, ClassType declaring) {
+            return declaring.name().startsWith("java.")
+                    && (type.name().startsWith("java.") || !declaring.isAbstract());
         }
 
         @Override
